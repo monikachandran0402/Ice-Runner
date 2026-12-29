@@ -245,22 +245,32 @@
     state.frostRings.push({ x: px, y: py, r: 10, maxR: FROST_RADIUS, life: 0.32 });
 
     let frozenCount = 0;
+    let refreshedCount = 0;
     for (const tile of state.waterTiles) {
       const tx = tile.x + tile.shape.w / 2;
       const ty = tile.y + tile.shape.h / 2;
       const dist = Math.hypot(tx - px, ty - py);
       if (dist <= FROST_RADIUS) {
-        tile.state = "completed";
-        tile.value = FROST_DURATION;
-        state.frozenTiles.set(tile.id, FROST_DURATION);
-        spawnParticles(tx, ty - 8, "#7dd3fc", 6);
-        frozenCount += 1;
+        if (tile.state === "completed") {
+          // Prevent double credit: refresh duration without counting as newly frozen
+          tile.value = FROST_DURATION;
+          state.frozenTiles.set(tile.id, FROST_DURATION);
+          refreshedCount += 1;
+        } else {
+          tile.state = "completed";
+          tile.value = FROST_DURATION;
+          state.frozenTiles.set(tile.id, FROST_DURATION);
+          spawnParticles(tx, ty - 8, "#7dd3fc", 6);
+          frozenCount += 1;
+        }
       }
     }
 
     if (frozenCount > 0) {
       state.firstFreezeDone = true;
       setStatus(`Froze ${frozenCount} water tile${frozenCount === 1 ? "" : "s"} (${FROST_DURATION}s)`, 1.6);
+    } else if (refreshedCount > 0) {
+      setStatus(`Refreshed ${refreshedCount} frozen tile${refreshedCount === 1 ? "" : "s"}`, 1.2);
     } else {
       spawnParticles(px, py, "#bae6fd", 8);
       setStatus("No water in range", 1.2);
@@ -415,12 +425,20 @@
       return;
     }
 
-    // Collect shards
+    // Collect shards using exact AABB sprite bounds (prevents double credit via collected === false)
     for (const shard of state.shards) {
-      if (shard.collected) continue;
-      const dx = p.x + p.w / 2 - shard.x;
-      const dy = p.y + p.h / 2 - shard.y;
-      if (Math.hypot(dx, dy) < 20) {
+      if (shard.collected === true) continue;
+      const half = 10;
+      const sx = shard.x - half;
+      const sy = shard.y - half;
+      const sw = half * 2;
+      const sh = half * 2;
+      const overlapsShard =
+        p.x < sx + sw &&
+        p.x + p.w > sx &&
+        p.y < sy + sh &&
+        p.y + p.h > sy;
+      if (overlapsShard) {
         shard.collected = true;
         spawnParticles(shard.x, shard.y, "#67e8f9", 12);
         updateHud();
@@ -730,6 +748,9 @@
     }
     if (e.code === "KeyR" && state.mode === "playing") {
       loadLevel(state.levelIndex);
+    }
+    if (e.code === "KeyH" && state.mode === "playing") {
+      setStatus("A/D Move | Space Jump | E/Click Freeze Water | R Retry", 2.8);
     }
   });
 
