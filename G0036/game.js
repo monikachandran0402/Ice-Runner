@@ -8,6 +8,7 @@
   const overlayTitle = document.getElementById("overlay-title");
   const overlaySubtitle = document.getElementById("overlay-subtitle");
   const startBtn = document.getElementById("start-btn");
+  const retryBtn = document.getElementById("retry-btn");
 
   const hudLevel = document.getElementById("hud-level");
   const hudShards = document.getElementById("hud-shards");
@@ -198,11 +199,13 @@
     }
   }
 
-  function castFrost() {
+  function castFrost(targetX, targetY) {
     if (state.mode !== "playing" || state.frostCooldown > 0) return;
 
-    const px = state.player.x + state.player.w / 2;
-    const py = state.player.y + state.player.h / 2;
+    const px =
+      typeof targetX === "number" ? targetX : state.player.x + state.player.w / 2;
+    const py =
+      typeof targetY === "number" ? targetY : state.player.y + state.player.h / 2;
 
     state.frostCooldown = FROST_COOLDOWN;
     state.frostRings.push({ x: px, y: py, r: 10, maxR: FROST_RADIUS, life: 0.32 });
@@ -537,7 +540,25 @@
     loadLevel(0);
   }
 
+  function getCanvasCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / rect.width) * canvas.width,
+      y: ((clientY - rect.top) / rect.height) * canvas.height
+    };
+  }
+
   startBtn.addEventListener("click", startGame);
+  retryBtn.addEventListener("click", () => {
+    if (state.mode === "playing") {
+      loadLevel(state.levelIndex);
+    }
+  });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+    castFrost(x, y);
+  });
 
   window.addEventListener("keydown", (e) => {
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
