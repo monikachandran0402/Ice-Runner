@@ -101,7 +101,9 @@
     deaths: 0,
     firstFreezeDone: false,
     grid: [],
+    waterTiles: [], // interactive water surface objects: { id, c, r, x, y, shape, state, value, reset() }
     frozenTiles: new Map(), // "c,r" -> remaining seconds
+    pointerPos: { x: -999, y: -999 },
     shards: [],
     portal: { x: 0, y: 0, w: 28, h: 40 },
     particles: [],
@@ -121,9 +123,27 @@
     }
   };
 
+  function createWaterTile(c, r) {
+    return {
+      id: `${c},${r}`,
+      c,
+      r,
+      x: c * TILE,
+      y: r * TILE,
+      shape: { type: "rect", w: TILE, h: TILE },
+      state: "idle", // "idle" | "selected" | "completed"
+      value: 0, // remaining frozen duration in seconds
+      reset() {
+        this.state = "idle";
+        this.value = 0;
+      }
+    };
+  }
+
   function loadLevel(index) {
     state.levelIndex = index;
     state.grid = [];
+    state.waterTiles = [];
     state.frozenTiles.clear();
     state.shards = [];
     state.particles = [];
@@ -160,6 +180,8 @@
             bobOffset: c * 0.7 + r * 0.4
           });
           row[c] = ".";
+        } else if (ch === "~") {
+          state.waterTiles.push(createWaterTile(c, r));
         }
       }
       state.grid.push(row);
@@ -212,18 +234,16 @@
     state.frostRings.push({ x: px, y: py, r: 10, maxR: FROST_RADIUS, life: 0.32 });
 
     let frozeAny = false;
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        if (state.grid[r][c] === "~") {
-          const tx = c * TILE + TILE / 2;
-          const ty = r * TILE + TILE / 2;
-          const dist = Math.hypot(tx - px, ty - py);
-          if (dist <= FROST_RADIUS) {
-            state.frozenTiles.set(`${c},${r}`, FROST_DURATION);
-            spawnParticles(tx, ty - 8, "#7dd3fc", 6);
-            frozeAny = true;
-          }
-        }
+    for (const tile of state.waterTiles) {
+      const tx = tile.x + tile.shape.w / 2;
+      const ty = tile.y + tile.shape.h / 2;
+      const dist = Math.hypot(tx - px, ty - py);
+      if (dist <= FROST_RADIUS) {
+        tile.state = "completed";
+        tile.value = FROST_DURATION;
+        state.frozenTiles.set(tile.id, FROST_DURATION);
+        spawnParticles(tx, ty - 8, "#7dd3fc", 6);
+        frozeAny = true;
       }
     }
 
@@ -286,13 +306,24 @@
     if (state.coyoteTimer > 0) state.coyoteTimer -= dt;
     if (state.jumpBuffer > 0) state.jumpBuffer -= dt;
 
-    // Update frozen water timers
-    for (const [key, remaining] of state.frozenTiles.entries()) {
-      const next = remaining - dt;
-      if (next <= 0) {
-        state.frozenTiles.delete(key);
+    // Update interactive water tile states & frozen timers
+    for (const tile of state.waterTiles) {
+      if (tile.value > 0) {
+        tile.value = Math.max(0, tile.value - dt);
+        if (tile.value <= 0) {
+          tile.reset();
+          state.frozenTiles.delete(tile.id);
+        } else {
+          tile.state = "completed";
+          state.frozenTiles.set(tile.id, tile.value);
+        }
       } else {
-        state.frozenTiles.set(key, next);
+        const hit =
+          state.pointerPos.x >= tile.x &&
+          state.pointerPos.x <= tile.x + tile.shape.w &&
+          state.pointerPos.y >= tile.y &&
+          state.pointerPos.y <= tile.y + tile.shape.h;
+        tile.state = hit ? "selected" : "idle";
       }
     }
 
@@ -471,28 +502,44 @@
         } else if (ch === "w") {
           ctx.fillStyle = "rgba(14, 116, 144, 0.72)";
           ctx.fillRect(x, y, TILE, TILE);
-        } else if (ch === "~") {
-          const frozenTime = state.frozenTiles.get(`${c},${r}`);
-          if (frozenTime !== undefined) {
-            // Frozen ice platform
-            const ratio = frozenTime / FROST_DURATION;
-            const blink = ratio < 0.3 && Math.floor(nowSec * 12) % 2 === 0;
-            ctx.fillStyle = blink ? "#7dd3fc" : "#bae6fd";
-            ctx.fillRect(x, y, TILE, 12);
-            ctx.fillStyle = "rgba(14, 116, 144, 0.65)";
-            ctx.fillRect(x, y + 12, TILE, TILE - 12);
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(x + 1, y + 1, TILE - 2, 10);
-          } else {
-            // Liquid water surface with wave
-            const wave = Math.sin(nowSec * 4 + c * 0.6) * 2;
-            ctx.fillStyle = "rgba(34, 211, 238, 0.55)";
-            ctx.fillRect(x, y + 4 + wave, TILE, TILE - 4 - wave);
-            ctx.fillStyle = "#67e8f9";
-            ctx.fillRect(x, y + 4 + wave, TILE, 3);
-          }
         }
+      }
+    }
+
+    // Interactive water surface objects (distinct idle, selected, completed states)
+    for (const tile of state.waterTiles) {
+      const { x, y, shape } = tile;
+      if (tile.state === "completed") {
+        // Frozen ice platform with remaining-time bar
+        const ratio = tile.value / FROST_DURATION;
+        const blink = ratio < 0.3 && Math.floor(nowSec * 12) % 2 === 0;
+        ctx.fillStyle = blink ? "#7dd3fc" : "#e0f2fe";
+        ctx.fillRect(x, y, shape.w, 12);
+        ctx.fillStyle = "rgba(14, 116, 144, 0.65)";
+        ctx.fillRect(x, y + 12, shape.w, shape.h - 12);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 1, y + 1, shape.w - 2, 10);
+        // Duration bar
+        ctx.fillStyle = "#0284c7";
+        ctx.fillRect(x + 2, y + 9, (shape.w - 4) * ratio, 2);
+      } else if (tile.state === "selected") {
+        // Hovered / targeted water surface
+        const wave = Math.sin(nowSec * 4 + tile.c * 0.6) * 2;
+        ctx.fillStyle = "rgba(103, 232, 249, 0.78)";
+        ctx.fillRect(x, y + 3 + wave, shape.w, shape.h - 3 - wave);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(x, y + 3 + wave, shape.w, 3);
+        ctx.strokeStyle = "#fef08a";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, y + 1, shape.w - 2, shape.h - 2);
+      } else {
+        // Idle liquid water surface with wave
+        const wave = Math.sin(nowSec * 4 + tile.c * 0.6) * 2;
+        ctx.fillStyle = "rgba(34, 211, 238, 0.52)";
+        ctx.fillRect(x, y + 4 + wave, shape.w, shape.h - 4 - wave);
+        ctx.fillStyle = "#67e8f9";
+        ctx.fillRect(x, y + 4 + wave, shape.w, 3);
       }
     }
 
@@ -608,8 +655,17 @@
     }
   });
 
+  canvas.addEventListener("pointermove", (e) => {
+    state.pointerPos = getCanvasCoords(e.clientX, e.clientY);
+  });
+
+  canvas.addEventListener("pointerleave", () => {
+    state.pointerPos = { x: -999, y: -999 };
+  });
+
   canvas.addEventListener("pointerdown", (e) => {
     const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+    state.pointerPos = { x, y };
     castFrost(x, y);
   });
 
