@@ -1,0 +1,565 @@
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("game-canvas");
+  const ctx = canvas.getContext("2d");
+
+  const overlay = document.getElementById("overlay");
+  const overlayTitle = document.getElementById("overlay-title");
+  const overlaySubtitle = document.getElementById("overlay-subtitle");
+  const startBtn = document.getElementById("start-btn");
+
+  const hudLevel = document.getElementById("hud-level");
+  const hudShards = document.getElementById("hud-shards");
+  const hudFrost = document.getElementById("hud-frost");
+  const hudDeaths = document.getElementById("hud-deaths");
+
+  const TILE = 32;
+  const COLS = 30; // 960 / 32
+  const ROWS = 17; // 544 -> fits 540 cleanly (bottom 4px cropped)
+
+  const GRAVITY = 1550;
+  const MOVE_SPEED = 245;
+  const JUMP_SPEED = -540;
+  const FROST_DURATION = 4.5; // seconds water stays frozen
+  const FROST_COOLDOWN = 0.75; // seconds between casts
+  const FROST_RADIUS = 135; // px reach from player center
+
+  // Tile legend:
+  // '#' = solid rock/ice ground
+  // '~' = water surface (freezable!)
+  // 'w' = deep water (lethal if touched)
+  // 'P' = player spawn
+  // 'E' = exit portal
+  // '*' = frost shard (optional/collectible, all required to open portal)
+  const LEVELS = [
+    [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#................*...........#",
+      "#...............###..........#",
+      "#............................#",
+      "#.......*....................#",
+      "#......###...........*.......#",
+      "#...................###....E.#",
+      "#..P........###...........####",
+      "######~~~~~~###~~~~~~#########",
+      "######wwwwww###wwwwww#########",
+      "######wwwwww###wwwwww#########",
+      "##############################",
+      "##############################"
+    ],
+    [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#....................*.......#",
+      "#...................####.....#",
+      "#............*...............#",
+      "#...........###..............#",
+      "#......*.....................#",
+      "#.....###..............*.....#",
+      "#.....................###..E.#",
+      "#..P......................####",
+      "#####~~~~~~~#####~~~~~~~######",
+      "#####wwwwwww#####wwwwwww######",
+      "#####wwwwwww#####wwwwwww######",
+      "#####wwwwwww#####wwwwwww######",
+      "##############################",
+      "##############################"
+    ],
+    [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#.....*................*.....#",
+      "#....###..............###....#",
+      "#..........*.................#",
+      "#.........###.......*........#",
+      "#..................###.......#",
+      "#............................#",
+      "#..P.....................E...#",
+      "####~~~~~~~###~~~~~~~#########",
+      "####wwwwwww###wwwwwww#########",
+      "####wwwwwww###wwwwwww#########",
+      "####wwwwwww###wwwwwww#########",
+      "####wwwwwww###wwwwwww#########",
+      "##############################",
+      "##############################"
+    ]
+  ];
+
+  const keys = new Set();
+
+  const state = {
+    mode: "menu", // "menu" | "playing" | "won"
+    levelIndex: 0,
+    deaths: 0,
+    grid: [],
+    frozenTiles: new Map(), // "c,r" -> remaining seconds
+    shards: [],
+    portal: { x: 0, y: 0, w: 28, h: 40 },
+    particles: [],
+    frostRings: [],
+    frostCooldown: 0,
+    coyoteTimer: 0,
+    jumpBuffer: 0,
+    player: {
+      x: 64,
+      y: 200,
+      w: 22,
+      h: 28,
+      vx: 0,
+      vy: 0,
+      onGround: false,
+      facing: 1
+    }
+  };
+
+  function loadLevel(index) {
+    state.levelIndex = index;
+    state.grid = [];
+    state.frozenTiles.clear();
+    state.shards = [];
+    state.particles = [];
+    state.frostRings = [];
+    state.frostCooldown = 0;
+    state.coyoteTimer = 0;
+    state.jumpBuffer = 0;
+
+    const raw = LEVELS[index];
+    for (let r = 0; r < ROWS; r++) {
+      const row = raw[r].split("");
+      for (let c = 0; c < COLS; c++) {
+        const ch = row[c];
+        if (ch === "P") {
+          state.player.x = c * TILE + (TILE - state.player.w) / 2;
+          state.player.y = r * TILE + (TILE - state.player.h);
+          state.player.vx = 0;
+          state.player.vy = 0;
+          state.player.onGround = false;
+          row[c] = ".";
+        } else if (ch === "E") {
+          state.portal = {
+            x: c * TILE + 2,
+            y: r * TILE - 8,
+            w: 28,
+            h: 40
+          };
+          row[c] = ".";
+        } else if (ch === "*") {
+          state.shards.push({
+            x: c * TILE + TILE / 2,
+            y: r * TILE + TILE / 2,
+            collected: false,
+            bobOffset: c * 0.7 + r * 0.4
+          });
+          row[c] = ".";
+        }
+      }
+      state.grid.push(row);
+    }
+
+    updateHud();
+  }
+
+  function updateHud() {
+    hudLevel.textContent = `${state.levelIndex + 1} / ${LEVELS.length}`;
+    const collected = state.shards.filter((s) => s.collected).length;
+    hudShards.textContent = `${collected} / ${state.shards.length}`;
+    hudDeaths.textContent = String(state.deaths);
+
+    if (state.frostCooldown <= 0) {
+      hudFrost.textContent = "READY";
+      hudFrost.className = "value ready";
+    } else {
+      hudFrost.textContent = `${state.frostCooldown.toFixed(1)}s`;
+      hudFrost.className = "value cooldown";
+    }
+  }
+
+  function spawnParticles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 40 + Math.random() * 140;
+      state.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 30,
+        life: 0.35 + Math.random() * 0.35,
+        maxLife: 0.7,
+        size: 2 + Math.random() * 3,
+        color
+      });
+    }
+  }
+
+  function castFrost() {
+    if (state.mode !== "playing" || state.frostCooldown > 0) return;
+
+    const px = state.player.x + state.player.w / 2;
+    const py = state.player.y + state.player.h / 2;
+
+    state.frostCooldown = FROST_COOLDOWN;
+    state.frostRings.push({ x: px, y: py, r: 10, maxR: FROST_RADIUS, life: 0.32 });
+
+    let frozeAny = false;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (state.grid[r][c] === "~") {
+          const tx = c * TILE + TILE / 2;
+          const ty = r * TILE + TILE / 2;
+          const dist = Math.hypot(tx - px, ty - py);
+          if (dist <= FROST_RADIUS) {
+            state.frozenTiles.set(`${c},${r}`, FROST_DURATION);
+            spawnParticles(tx, ty - 8, "#7dd3fc", 6);
+            frozeAny = true;
+          }
+        }
+      }
+    }
+
+    if (!frozeAny) {
+      spawnParticles(px, py, "#bae6fd", 8);
+    }
+    updateHud();
+  }
+
+  function isSolidAt(c, r) {
+    if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return true;
+    const ch = state.grid[r][c];
+    if (ch === "#") return true;
+    if (ch === "~" && state.frozenTiles.has(`${c},${r}`)) return true;
+    return false;
+  }
+
+  function isHazardAt(c, r) {
+    if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return false;
+    const ch = state.grid[r][c];
+    if (ch === "w") return true;
+    if (ch === "~" && !state.frozenTiles.has(`${c},${r}`)) return true;
+    return false;
+  }
+
+  function rectOverlapsTileType(x, y, w, h, checkFn) {
+    const left = Math.floor(x / TILE);
+    const right = Math.floor((x + w - 0.01) / TILE);
+    const top = Math.floor(y / TILE);
+    const bottom = Math.floor((y + h - 0.01) / TILE);
+
+    for (let r = top; r <= bottom; r++) {
+      for (let c = left; c <= right; c++) {
+        if (checkFn(c, r)) return { c, r };
+      }
+    }
+    return null;
+  }
+
+  function killPlayer() {
+    state.deaths += 1;
+    spawnParticles(
+      state.player.x + state.player.w / 2,
+      state.player.y + state.player.h / 2,
+      "#38bdf8",
+      18
+    );
+    loadLevel(state.levelIndex);
+  }
+
+  function update(dt, nowSec) {
+    if (state.mode !== "playing") return;
+
+    // Cooldowns & timers
+    if (state.frostCooldown > 0) {
+      state.frostCooldown = Math.max(0, state.frostCooldown - dt);
+    }
+    if (state.coyoteTimer > 0) state.coyoteTimer -= dt;
+    if (state.jumpBuffer > 0) state.jumpBuffer -= dt;
+
+    // Update frozen water timers
+    for (const [key, remaining] of state.frozenTiles.entries()) {
+      const next = remaining - dt;
+      if (next <= 0) {
+        state.frozenTiles.delete(key);
+      } else {
+        state.frozenTiles.set(key, next);
+      }
+    }
+
+    // Horizontal input
+    const left = keys.has("ArrowLeft") || keys.has("KeyA");
+    const right = keys.has("ArrowRight") || keys.has("KeyD");
+    const p = state.player;
+
+    if (left && !right) {
+      p.vx = -MOVE_SPEED;
+      p.facing = -1;
+    } else if (right && !left) {
+      p.vx = MOVE_SPEED;
+      p.facing = 1;
+    } else {
+      p.vx = 0;
+    }
+
+    // Jump execution (coyote time + jump buffer)
+    if (state.jumpBuffer > 0 && state.coyoteTimer > 0) {
+      p.vy = JUMP_SPEED;
+      p.onGround = false;
+      state.coyoteTimer = 0;
+      state.jumpBuffer = 0;
+      spawnParticles(p.x + p.w / 2, p.y + p.h, "#e0f2fe", 6);
+    }
+
+    // Gravity
+    p.vy = Math.min(900, p.vy + GRAVITY * dt);
+
+    // Move X
+    p.x += p.vx * dt;
+    const hitX = rectOverlapsTileType(p.x, p.y, p.w, p.h, isSolidAt);
+    if (hitX) {
+      if (p.vx > 0) {
+        p.x = hitX.c * TILE - p.w;
+      } else if (p.vx < 0) {
+        p.x = (hitX.c + 1) * TILE;
+      }
+      p.vx = 0;
+    }
+
+    // Move Y
+    p.y += p.vy * dt;
+    p.onGround = false;
+    const hitY = rectOverlapsTileType(p.x, p.y, p.w, p.h, isSolidAt);
+    if (hitY) {
+      if (p.vy > 0) {
+        p.y = hitY.r * TILE - p.h;
+        p.onGround = true;
+        state.coyoteTimer = 0.1;
+      } else if (p.vy < 0) {
+        p.y = (hitY.r + 1) * TILE;
+      }
+      p.vy = 0;
+    }
+
+    // Hazard check (unfrozen water)
+    if (rectOverlapsTileType(p.x + 2, p.y + 4, p.w - 4, p.h - 4, isHazardAt)) {
+      killPlayer();
+      return;
+    }
+
+    // Collect shards
+    for (const shard of state.shards) {
+      if (shard.collected) continue;
+      const dx = p.x + p.w / 2 - shard.x;
+      const dy = p.y + p.h / 2 - shard.y;
+      if (Math.hypot(dx, dy) < 20) {
+        shard.collected = true;
+        spawnParticles(shard.x, shard.y, "#67e8f9", 12);
+        updateHud();
+      }
+    }
+
+    // Portal check (requires all shards)
+    const allCollected = state.shards.every((s) => s.collected);
+    if (allCollected) {
+      const po = state.portal;
+      const overlapsPortal =
+        p.x < po.x + po.w &&
+        p.x + p.w > po.x &&
+        p.y < po.y + po.h &&
+        p.y + p.h > po.y;
+
+      if (overlapsPortal) {
+        if (state.levelIndex + 1 < LEVELS.length) {
+          loadLevel(state.levelIndex + 1);
+        } else {
+          state.mode = "won";
+          overlayTitle.textContent = "EXPEDITION COMPLETE";
+          overlaySubtitle.textContent = `You cleared all ${LEVELS.length} levels with ${state.deaths} death${state.deaths === 1 ? "" : "s"}!`;
+          startBtn.textContent = "Play Again";
+          overlay.classList.remove("hidden");
+        }
+      }
+    }
+
+    // Update particles & frost rings
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const pt = state.particles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.life -= dt;
+      if (pt.life <= 0) state.particles.splice(i, 1);
+    }
+
+    for (let i = state.frostRings.length - 1; i >= 0; i--) {
+      const ring = state.frostRings[i];
+      ring.life -= dt;
+      ring.r += (ring.maxR - 10) * (dt / 0.32);
+      if (ring.life <= 0) state.frostRings.splice(i, 1);
+    }
+
+    updateHud();
+    void nowSec;
+  }
+
+  function render(nowSec) {
+    // Sky gradient
+    const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    sky.addColorStop(0, "#071829");
+    sky.addColorStop(1, "#0e2a45");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle background stars
+    ctx.fillStyle = "rgba(186, 230, 253, 0.22)";
+    for (let i = 0; i < 28; i++) {
+      const sx = ((i * 137) % 940) + 10;
+      const sy = ((i * 73) % 240) + 15;
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+
+    // Tiles
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const ch = state.grid[r][c];
+        const x = c * TILE;
+        const y = r * TILE;
+
+        if (ch === "#") {
+          ctx.fillStyle = "#1e3a5f";
+          ctx.fillRect(x, y, TILE, TILE);
+          ctx.fillStyle = "#38bdf8";
+          ctx.fillRect(x, y, TILE, 4);
+        } else if (ch === "w") {
+          ctx.fillStyle = "rgba(14, 116, 144, 0.72)";
+          ctx.fillRect(x, y, TILE, TILE);
+        } else if (ch === "~") {
+          const frozenTime = state.frozenTiles.get(`${c},${r}`);
+          if (frozenTime !== undefined) {
+            // Frozen ice platform
+            const ratio = frozenTime / FROST_DURATION;
+            const blink = ratio < 0.3 && Math.floor(nowSec * 12) % 2 === 0;
+            ctx.fillStyle = blink ? "#7dd3fc" : "#bae6fd";
+            ctx.fillRect(x, y, TILE, 12);
+            ctx.fillStyle = "rgba(14, 116, 144, 0.65)";
+            ctx.fillRect(x, y + 12, TILE, TILE - 12);
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(x + 1, y + 1, TILE - 2, 10);
+          } else {
+            // Liquid water surface with wave
+            const wave = Math.sin(nowSec * 4 + c * 0.6) * 2;
+            ctx.fillStyle = "rgba(34, 211, 238, 0.55)";
+            ctx.fillRect(x, y + 4 + wave, TILE, TILE - 4 - wave);
+            ctx.fillStyle = "#67e8f9";
+            ctx.fillRect(x, y + 4 + wave, TILE, 3);
+          }
+        }
+      }
+    }
+
+    // Shards
+    for (const shard of state.shards) {
+      if (shard.collected) continue;
+      const bob = Math.sin(nowSec * 3.5 + shard.bobOffset) * 4;
+      ctx.save();
+      ctx.translate(shard.x, shard.y + bob);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = "#67e8f9";
+      ctx.fillRect(-7, -7, 14, 14);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-7, -7, 14, 14);
+      ctx.restore();
+    }
+
+    // Exit portal
+    const allCollected = state.shards.every((s) => s.collected);
+    const po = state.portal;
+    ctx.save();
+    ctx.fillStyle = allCollected ? "rgba(52, 211, 153, 0.25)" : "rgba(148, 163, 184, 0.18)";
+    ctx.fillRect(po.x, po.y, po.w, po.h);
+    ctx.strokeStyle = allCollected ? "#34d399" : "#64748b";
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(po.x, po.y, po.w, po.h);
+    ctx.restore();
+
+    // Frost rings
+    for (const ring of state.frostRings) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(103, 232, 249, ${Math.max(0, ring.life / 0.32)})`;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Player
+    const p = state.player;
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    // Scarf / visor accent
+    ctx.fillStyle = "#22d3ee";
+    ctx.fillRect(p.facing > 0 ? p.x + 11 : p.x + 3, p.y + 6, 8, 5);
+    ctx.fillStyle = "#0284c7";
+    ctx.fillRect(p.x, p.y + 15, p.w, 4);
+
+    // Particles
+    for (const pt of state.particles) {
+      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(pt.x, pt.y, pt.size, pt.size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  let lastTime = 0;
+  function loop(timestamp) {
+    if (!lastTime) lastTime = timestamp;
+    const dt = Math.min(0.05, (timestamp - lastTime) / 1000);
+    lastTime = timestamp;
+    const nowSec = timestamp / 1000;
+
+    update(dt, nowSec);
+    render(nowSec);
+
+    requestAnimationFrame(loop);
+  }
+
+  function startGame() {
+    state.deaths = 0;
+    state.mode = "playing";
+    overlay.classList.add("hidden");
+    loadLevel(0);
+  }
+
+  startBtn.addEventListener("click", startGame);
+
+  window.addEventListener("keydown", (e) => {
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
+      e.preventDefault();
+    }
+    keys.add(e.code);
+
+    if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
+      state.jumpBuffer = 0.12;
+    }
+    if (e.code === "KeyE" || e.code === "KeyF" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
+      castFrost();
+    }
+    if (e.code === "KeyR" && state.mode === "playing") {
+      loadLevel(state.levelIndex);
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    keys.delete(e.code);
+  });
+
+  loadLevel(0);
+  requestAnimationFrame(loop);
+})();
