@@ -306,13 +306,19 @@
     if (state.coyoteTimer > 0) state.coyoteTimer -= dt;
     if (state.jumpBuffer > 0) state.jumpBuffer -= dt;
 
-    // Update interactive water tile states & frozen timers
+    // Collision check before thawing
+    const p = state.player;
+    const solidBeforeThaw = rectOverlapsTileType(p.x, p.y + 1, p.w, p.h, isSolidAt);
+
+    // Update interactive water tile states & frozen timers (restore water on expiry)
+    let anyThawed = false;
     for (const tile of state.waterTiles) {
       if (tile.value > 0) {
         tile.value = Math.max(0, tile.value - dt);
         if (tile.value <= 0) {
           tile.reset();
           state.frozenTiles.delete(tile.id);
+          anyThawed = true;
         } else {
           tile.state = "completed";
           state.frozenTiles.set(tile.id, tile.value);
@@ -327,10 +333,15 @@
       }
     }
 
+    // Collision check immediately after thawing
+    if (anyThawed && solidBeforeThaw && rectOverlapsTileType(p.x + 2, p.y + 4, p.w - 4, p.h - 4, isHazardAt)) {
+      killPlayer();
+      return;
+    }
+
     // Horizontal input
     const left = keys.has("ArrowLeft") || keys.has("KeyA");
     const right = keys.has("ArrowRight") || keys.has("KeyD");
-    const p = state.player;
 
     if (left && !right) {
       p.vx = -MOVE_SPEED;
@@ -688,6 +699,12 @@
 
   window.addEventListener("keyup", (e) => {
     keys.delete(e.code);
+  });
+
+  window.addEventListener("blur", () => {
+    keys.clear();
+    state.jumpBuffer = 0;
+    state.pointerPos = { x: -999, y: -999 };
   });
 
   loadLevel(0);
