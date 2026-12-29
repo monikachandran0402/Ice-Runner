@@ -99,6 +99,7 @@
     mode: "menu", // "menu" | "playing" | "won"
     levelIndex: 0,
     deaths: 0,
+    firstFreezeDone: false,
     grid: [],
     frozenTiles: new Map(), // "c,r" -> remaining seconds
     shards: [],
@@ -226,7 +227,9 @@
       }
     }
 
-    if (!frozeAny) {
+    if (frozeAny) {
+      state.firstFreezeDone = true;
+    } else {
       spawnParticles(px, py, "#bae6fd", 8);
     }
     updateHud();
@@ -409,18 +412,47 @@
   }
 
   function render(nowSec) {
-    // Sky gradient
+    // Low-contrast 2D arctic background (separated from high-contrast usable objects)
     const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    sky.addColorStop(0, "#071829");
-    sky.addColorStop(1, "#0e2a45");
+    sky.addColorStop(0, "#05101c");
+    sky.addColorStop(1, "#0a1f33");
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    // Soft aurora ribbon
+    ctx.save();
+    ctx.fillStyle = "rgba(34, 211, 238, 0.06)";
+    ctx.beginPath();
+    ctx.moveTo(0, 120);
+    ctx.quadraticCurveTo(260, 50 + Math.sin(nowSec * 0.6) * 14, 520, 110);
+    ctx.quadraticCurveTo(760, 160, 960, 80);
+    ctx.lineTo(960, 190);
+    ctx.quadraticCurveTo(700, 220, 460, 160);
+    ctx.quadraticCurveTo(220, 120, 0, 180);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Distant muted mountain silhouettes
+    ctx.fillStyle = "#0b2238";
+    ctx.beginPath();
+    ctx.moveTo(0, 420);
+    ctx.lineTo(140, 250);
+    ctx.lineTo(290, 360);
+    ctx.lineTo(470, 210);
+    ctx.lineTo(660, 350);
+    ctx.lineTo(820, 240);
+    ctx.lineTo(960, 340);
+    ctx.lineTo(960, 540);
+    ctx.lineTo(0, 540);
+    ctx.closePath();
+    ctx.fill();
+
     // Subtle background stars
-    ctx.fillStyle = "rgba(186, 230, 253, 0.22)";
+    ctx.fillStyle = "rgba(186, 230, 253, 0.16)";
     for (let i = 0; i < 28; i++) {
       const sx = ((i * 137) % 940) + 10;
-      const sy = ((i * 73) % 240) + 15;
+      const sy = ((i * 73) % 210) + 15;
       ctx.fillRect(sx, sy, 2, 2);
     }
 
@@ -510,6 +542,27 @@
     ctx.fillRect(p.facing > 0 ? p.x + 11 : p.x + 3, p.y + 6, 8, 5);
     ctx.fillStyle = "#0284c7";
     ctx.fillRect(p.x, p.y + 15, p.w, 4);
+
+    // First-interaction hint (removed permanently after first successful freeze)
+    if (state.mode === "playing" && !state.firstFreezeDone && state.levelIndex === 0) {
+      const hintX = 285;
+      const hintY = 330 + Math.sin(nowSec * 3) * 3;
+      ctx.save();
+      ctx.fillStyle = "rgba(6, 18, 30, 0.85)";
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(hintX - 115, hintY - 18, 230, 30, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#e0f2fe";
+      ctx.font = "bold 12px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("Press E or Click water to freeze", hintX, hintY - 3);
+      ctx.restore();
+    }
 
     // Particles
     for (const pt of state.particles) {
