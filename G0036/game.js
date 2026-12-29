@@ -109,6 +109,8 @@
     particles: [],
     frostRings: [],
     frostCooldown: 0,
+    statusMessage: "",
+    statusTimer: 0,
     coyoteTimer: 0,
     jumpBuffer: 0,
     player: {
@@ -222,8 +224,17 @@
     }
   }
 
+  function setStatus(message, duration = 1.6) {
+    state.statusMessage = message;
+    state.statusTimer = duration;
+  }
+
   function castFrost(targetX, targetY) {
-    if (state.mode !== "playing" || state.frostCooldown > 0) return;
+    if (state.mode !== "playing") return;
+    if (state.frostCooldown > 0) {
+      setStatus("Frost recharging...", 0.8);
+      return;
+    }
 
     const px =
       typeof targetX === "number" ? targetX : state.player.x + state.player.w / 2;
@@ -233,7 +244,7 @@
     state.frostCooldown = FROST_COOLDOWN;
     state.frostRings.push({ x: px, y: py, r: 10, maxR: FROST_RADIUS, life: 0.32 });
 
-    let frozeAny = false;
+    let frozenCount = 0;
     for (const tile of state.waterTiles) {
       const tx = tile.x + tile.shape.w / 2;
       const ty = tile.y + tile.shape.h / 2;
@@ -243,14 +254,16 @@
         tile.value = FROST_DURATION;
         state.frozenTiles.set(tile.id, FROST_DURATION);
         spawnParticles(tx, ty - 8, "#7dd3fc", 6);
-        frozeAny = true;
+        frozenCount += 1;
       }
     }
 
-    if (frozeAny) {
+    if (frozenCount > 0) {
       state.firstFreezeDone = true;
+      setStatus(`Froze ${frozenCount} water tile${frozenCount === 1 ? "" : "s"} (${FROST_DURATION}s)`, 1.6);
     } else {
       spawnParticles(px, py, "#bae6fd", 8);
+      setStatus("No water in range", 1.2);
     }
     updateHud();
   }
@@ -302,6 +315,10 @@
     // Cooldowns & timers
     if (state.frostCooldown > 0) {
       state.frostCooldown = Math.max(0, state.frostCooldown - dt);
+    }
+    if (state.statusTimer > 0) {
+      state.statusTimer = Math.max(0, state.statusTimer - dt);
+      if (state.statusTimer === 0) state.statusMessage = "";
     }
     if (state.coyoteTimer > 0) state.coyoteTimer -= dt;
     if (state.jumpBuffer > 0) state.jumpBuffer -= dt;
@@ -619,6 +636,25 @@
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("Press E or Click water to freeze", hintX, hintY - 3);
+      ctx.restore();
+    }
+
+    // Transient on-screen status message (legal freeze / out-of-range / recharge)
+    if (state.statusMessage) {
+      ctx.save();
+      ctx.fillStyle = "rgba(6, 18, 30, 0.85)";
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(canvas.width / 2 - 140, 14, 280, 28, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#e0f2fe";
+      ctx.font = "bold 12px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(state.statusMessage, canvas.width / 2, 28);
       ctx.restore();
     }
 
